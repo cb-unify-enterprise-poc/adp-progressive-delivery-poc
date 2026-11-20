@@ -1,0 +1,50 @@
+apiVersion: automation.cloudbees.io/v1alpha1
+kind: workflow
+name: ADP Progressive Delivery Simulation
+
+on:
+  workflow_dispatch:
+    inputs:
+      manifest:
+        type: string
+        required: true
+        description: CloudBees application release manifest.
+      environment:
+        type: string
+        required: true
+        description: CloudBees environment represented by this deployment.
+      namespace:
+        type: string
+        required: false
+        default: cloudbees-rollouts-poc
+        description: Target namespace recorded in the deployment evidence.
+      strategy:
+        type: string
+        required: false
+        default: rolling
+        description: rolling, bluegreen, or canary.
+      fail-health:
+        type: boolean
+        required: false
+        default: false
+        description: Simulate a failed health check and rollback.
+
+metadata:
+  stages/v1alpha1:
+    - name: Progressive deployment simulation
+      jobs:
+        - rollout
+
+jobs:
+  rollout:
+    environment: ${{ inputs.environment }}
+    uses: ./.cloudbees/workflows/progressive-deploy.yaml
+    with:
+      manifest: ${{ inputs.manifest }}
+      environment: ${{ inputs.environment }}
+      namespace: ${{ inputs.namespace }}
+      strategy: ${{ inputs.strategy }}
+      fail-health: ${{ inputs.fail-health }}
+      mode: simulation
+    secrets: inherit
+    vars: inherit

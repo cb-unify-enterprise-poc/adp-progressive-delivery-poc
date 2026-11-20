@@ -1,0 +1,194 @@
+apiVersion: automation.cloudbees.io/v1alpha1
+kind: workflow
+name: ADP Progressive Deploy
+
+on:
+  workflow_call:
+    inputs:
+      manifest:
+        type: string
+        required: true
+        description: CloudBees application release manifest.
+      environment:
+        type: string
+        required: true
+        description: CloudBees target environment.
+      namespace:
+        type: string
+        required: false
+        default: cloudbees-rollouts-poc
+      strategy:
+        type: string
+        required: false
+        default: rolling
+        description: rolling, bluegreen, or canary.
+      fail-health:
+        type: boolean
+        required: false
+        default: false
+      mode:
+        type: string
+        required: false
+        default: simulation
+        description: The placeholder script supports simulation only.
+
+jobs:
+  rollout:
+    runs-on: [adp-ec2, nonprod]
+    environment: ${{ inputs.environment }}
+    outputs:
+      needs-approval: ${{ steps.watch.outputs.needs-approval }}
+      state: ${{ steps.watch.outputs.state }}
+      artifact-id: ${{ steps.artifact.outputs.artifact-id }}
+    env:
+      MODE: ${{ inputs.mode }}
+      TARGET_ENVIRONMENT: ${{ inputs.environment }}
+      NAMESPACE: ${{ inputs.namespace }}
+      STRATEGY: ${{ inputs.strategy }}
+      FAIL_HEALTH: ${{ inputs.fail-health }}
+      STATE_FILE: ${{ cloudbees.workspace }}/.progressive/state.json
+    steps:
+      - name: Check out the progressive delivery repository
+        uses: cloudbees-io/checkout@v2
+
+      - name: Select the artifact from the release manifest
+        id: artifact
+        uses: docker://python:3.13-alpine
+        shell: sh
+        env:
+          RELEASE_MANIFEST: ${{ inputs.manifest }}
+        run: python3 .cloudbees/scripts/progressive.py manifest
+
+      - name: Validate simulation prerequisites
+        uses: docker://python:3.13-alpine
+        shell: sh
+        run: python3 .cloudbees/scripts/progressive.py setup
+
+      - name: Plan the rollout
+        uses: docker://python:3.13-alpine
+        shell: sh
+        run: python3 .cloudbees/scripts/progressive.py plan
+
+      - name: Start the simulated rollout
+        uses: docker://python:3.13-alpine
+        shell: sh
+        run: python3 .cloudbees/scripts/progressive.py start
+
+      - name: Watch the simulated rollout
+        id: watch
+        uses: docker://python:3.13-alpine
+        shell: sh
+        run: python3 .cloudbees/scripts/progressive.py watch
+
+      - name: Simulate rollback after failure
+        if: ${{ failure() }}
+        uses: docker://python:3.13-alpine
+        shell: sh
+        run: python3 .cloudbees/scripts/progressive.py revert
+
+      - name: Summarize the initial outcome
+        id: summary
+        if: ${{ always() }}
+        uses: docker://python:3.13-alpine
+        shell: sh
+        run: python3 .cloudbees/scripts/progressive.py summary
+
+      - name: Publish initial deployment evidence
+        if: ${{ always() }}
+        uses: cloudbees-io/publish-evidence-item@v1
+        with:
+          format: MARKDOWN
+          content: |
+            # ADP Progressive Deployment
+
+            ${{ steps.summary.outputs.markdown }}
+
+      - name: Clean up simulated credentials and state
+        if: ${{ always() }}
+        uses: docker://alpine:3.20
+        shell: sh
+        run: rm -rf .kube .progressive
+
+  approval:
+    needs: rollout
+    if: ${{ needs.rollout.outputs.needs-approval == 'true' }}
+    timeout-minutes: 120
+    delegates: cloudbees-io/manual-approval/custom-job.yml@v1
+    with:
+      approvers: ""
+      disallowLaunchByUser: false
+      notifyAllEligibleUsers: false
+      instructions: |
+        The simulated ${{ inputs.strategy }} deployment is paused for ${{ inputs.environment }}.
+        Choose Promote to complete the simulated rollout or Abort to exercise rollback evidence.
+        Use Abort rather than Reject so the finalization and evidence steps can run.
+      approvalInputs: |
+        decision:
+          type: choice
+          default: Promote
+          options:
+            - Promote
+            - Abort
+
+  finish:
+    needs: [rollout, approval]
+    if: ${{ needs.rollout.outputs.needs-approval == 'true' }}
+    runs-on: [adp-ec2, nonprod]
+    environment: ${{ inputs.environment }}
+    env:
+      MODE: ${{ inputs.mode }}
+      TARGET_ENVIRONMENT: ${{ inputs.environment }}
+      NAMESPACE: ${{ inputs.namespace }}
+      STRATEGY: ${{ inputs.strategy }}
+      FAIL_HEALTH: ${{ inputs.fail-health }}
+      STATE_FILE: ${{ cloudbees.workspace }}/.progressive/state.json
+    steps:
+      - name: Check out the progressive delivery repository
+        uses: cloudbees-io/checkout@v2
+
+      - name: Apply the simulated approver decision
+        id: decide
+        uses: docker://python:3.13-alpine
+        shell: sh
+        env:
+          STATE_JSON: ${{ needs.rollout.outputs.state }}
+          APPROVAL_INPUTS: ${{ needs.approval.outputs.approvalInputValues }}
+        run: python3 .cloudbees/scripts/progressive.py decide
+
+      - name: Simulate rollback after Abort
+        if: ${{ failure() }}
+        uses: docker://python:3.13-alpine
+        shell: sh
+        run: python3 .cloudbees/scripts/progressive.py revert
+
+      - name: Summarize the final outcome
+        id: summary
+        if: ${{ always() }}
+        uses: docker://python:3.13-alpine
+        shell: sh
+        run: python3 .cloudbees/scripts/progressive.py summary
+
+      - name: Publish final deployment evidence
+        if: ${{ always() }}
+        uses: cloudbees-io/publish-evidence-item@v1
+        with:
+          format: MARKDOWN
+          content: |
+            # ADP Progressive Deployment Decision
+
+            ${{ steps.summary.outputs.markdown }}
+
+      # Deliberately disabled in simulation mode. Enable this only after the
+      # real rollout script has successfully promoted the artifact.
+      - name: Register the promoted artifact
+        if: ${{ inputs.mode == 'real' && steps.summary.outputs.promoted == 'true' }}
+        uses: cloudbees-io/register-deployed-artifact@v2
+        with:
+          artifact-id: ${{ needs.rollout.outputs.artifact-id }}
+          target-environment: ${{ inputs.environment }}
+
+      - name: Clean up simulated credentials and state
+        if: ${{ always() }}
+        uses: docker://alpine:3.20
+        shell: sh
+        run: rm -rf .kube .progressive

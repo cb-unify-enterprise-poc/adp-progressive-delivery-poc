@@ -1,0 +1,16 @@
+strategy: rolling
+version: "1.0.0"
+replicas: 3
+failHealth: false
+progressDeadlineSeconds: 60
+
+canary:
+  stepSeconds: 20
+
+blueGreen:
+  scaleDownDelaySeconds: 30
+
+image:
+  repository: busybox
+  tag: "1.37"
+  pullPolicy: IfNotPresent

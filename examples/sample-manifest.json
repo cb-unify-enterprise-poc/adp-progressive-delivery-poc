@@ -1,0 +1,10 @@
+{
+  "progressive-demo": {
+    "adp/progressive-demo": {
+      "deploy": true,
+      "id": "REPLACE_WITH_A_REAL_UNIFY_ARTIFACT_VERSION_ID",
+      "url": "adp-docker-local.artifactory-eng-cdl2.us.caas.oneadp.com/cloudbees-poc/progressive-demo:1.0.0",
+      "version": "1.0.0"
+    }
+  }
+}

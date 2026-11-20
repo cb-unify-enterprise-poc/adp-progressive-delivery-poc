@@ -1,0 +1,65 @@
+{{- $valid := list "rolling" "bluegreen" "canary" }}
+{{- if not (has .Values.strategy $valid) }}
+{{- fail (printf "strategy must be one of rolling, bluegreen, canary (got %q)" .Values.strategy) }}
+{{- end }}
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    app: {{ .Release.Name }}
+    delivery-strategy: {{ .Values.strategy }}
+spec:
+  replicas: {{ .Values.replicas }}
+  revisionHistoryLimit: 3
+  progressDeadlineSeconds: {{ .Values.progressDeadlineSeconds }}
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app: {{ .Release.Name }}
+    spec:
+      containers:
+        - name: app
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["sh", "-c"]
+          args:
+            - |
+              mkdir -p /www
+              echo "version: $VERSION" > /www/index.html
+              if [ "$FAIL_HEALTH" != "true" ]; then touch /www/ready; fi
+              exec httpd -f -p 8080 -h /www
+          env:
+            - name: VERSION
+              value: {{ .Values.version | quote }}
+            - name: FAIL_HEALTH
+              value: {{ .Values.failHealth | quote }}
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            exec:
+              command: ["test", "-f", "/www/ready"]
+            initialDelaySeconds: 2
+            periodSeconds: 2
+  strategy:
+{{- if eq .Values.strategy "bluegreen" }}
+    blueGreen:
+      activeService: {{ .Release.Name }}
+      previewService: {{ .Release.Name }}-preview
+      autoPromotionEnabled: false
+      scaleDownDelaySeconds: {{ .Values.blueGreen.scaleDownDelaySeconds }}
+{{- else if eq .Values.strategy "canary" }}
+    canary:
+      steps:
+        - setWeight: 33
+        - pause: { duration: {{ .Values.canary.stepSeconds }}s }
+        - setWeight: 66
+        - pause: { duration: {{ .Values.canary.stepSeconds }}s }
+{{- else }}
+    canary:
+      maxSurge: 1
+      maxUnavailable: 0
+{{- end }}
