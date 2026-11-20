@@ -1,7 +1,6 @@
 apiVersion: automation.cloudbees.io/v1alpha1
 kind: workflow
 name: ADP Progressive Delivery Simulation
-
 on:
   workflow_dispatch:
     inputs:
@@ -28,13 +27,11 @@ on:
         required: false
         default: false
         description: Simulate a failed health check and rollback.
-
 metadata:
   stages/v1alpha1:
     - name: Progressive deployment simulation
       jobs:
         - rollout
-
 jobs:
   rollout:
     environment: ${{ inputs.environment }}
